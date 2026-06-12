@@ -12,6 +12,20 @@ async function startServer() {
 
   app.use(express.json());
 
+  // Safe endpoint to check available env keys to find Google/Firebase credentials
+  app.get("/api/env-keys", (req, res) => {
+    res.json({
+      envKeys: Object.keys(process.env).filter(key => !key.includes("SECRET") && !key.includes("KEY")),
+      allHasKeys: {
+        HAS_GEMINI: !!process.env.GEMINI_API_KEY,
+        HAS_OAUTH_CLIENT_ID: !!process.env.OAUTH_CLIENT_ID,
+        HAS_GOOGLE_CLIENT_ID: !!process.env.GOOGLE_CLIENT_ID,
+        HAS_CLIENT_ID: !!process.env.CLIENT_ID,
+        HAS_FIREBASE_CONFIG: !!process.env.FIREBASE_CONFIG,
+      }
+    });
+  });
+
   // Initialize Gemini client with standard header
   const ai = new GoogleGenAI({
     apiKey: process.env.GEMINI_API_KEY,

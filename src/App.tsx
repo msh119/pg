@@ -18,19 +18,41 @@ import {
   TrendingDown,
   Sun,
   Edit,
-  Check
+  Check,
+  History,
+  User,
+  LogOut,
+  RefreshCw,
+  Plus,
+  Trash2,
+  Lock,
+  ChevronRight,
+  Database
 } from "lucide-react";
 import { 
   TradingViewTickerTape, 
   TradingViewSingleQuote,
   TradingViewSymbolInfo
 } from "./components/TradingViewWidgets";
+import { 
+  initAuth, 
+  googleSignIn, 
+  logout, 
+  getAccessToken,
+  setAccessToken
+} from "./firebaseAuth";
+import { 
+  findOrCreateSpreadsheet, 
+  appendTransactionToSheet, 
+  fetchTransactionsFromSheet, 
+  TransactionRecord 
+} from "./sheetsService";
 
 export default function App() {
   const EMBED_URL = "https://s.tradingview.com/goldprice/widgetembed/?hideideas=1&overrides=%7B%7D&enabled_features=%5B%5D&disabled_features=%5B%5D&locale=ar_AE#%7B%22symbol%22%3A%22TVC%3AGOLD%22%2C%22frameElementId%22%3A%22tradingview_34a7b%22%2C%22interval%22%3A%22D%22%2C%22hide_side_toolbar%22%3A%220%22%2C%22allow_symbol_change%22%3A%221%22%2C%22save_image%22%3A%221%22%2C%22watchlist%22%3A%22TVC%3AGOLD%5Cu001fTVC%3ASILVER%5Cu001fTVC%3APLATINUM%5Cu001fTVC%3APALLADIUM%5Cu001fTVC%3AGOLDSILVER%5Cu001fTVC%3AUSOIL%5Cu001fOANDA%3AEURUSD%5Cu001fFX_IDC%3AUSDJPY%5Cu001fINDEX%3AHUI%5Cu001fINDEX%3AXAU%5Cu001fCOINBASE%3ABTCUSD%22%2C%22details%22%3A%221%22%2C%22studies%22%3A%22%5B%5D%22%2C%22theme%22%3A%22White%22%2C%22style%22%3A%221%22%2C%22timezone%22%3A%22America%2FNew_York%22%2C%22hideideasbutton%22%3A%221%22%2C%22withdateranges%22%3A%221%22%2C%22studies_overrides%22%3A%22%7B%7D%22%2C%22utm_source%22%3A%22goldprice.org%22%2C%22utm_medium%22%3A%22widget%22%2C%22utm_campaign%22%3A%22chart%22%2C%22utm_term%22%3A%22TVC%3AGOLD%22%2C%22page-uri%22%3A%22goldprice.org%22%7D";
 
-  // Navigation tab/page: 'prices' represents TradingView board, 'calculator' is the Gold Standardization section, and 'global-pricing' for Gold pricing calculation.
-  const [activePage, setActivePage] = useState<"prices" | "calculator" | "global-pricing">("prices");
+  // Navigation tab/page: 'prices' represents TradingView board, 'calculator' is the Gold Standardization section, 'global-pricing' for Gold pricing calculation, and 'history' for spreadsheet synced logs.
+  const [activePage, setActivePage] = useState<"prices" | "calculator" | "global-pricing" | "history">("prices");
 
   // State for Gold Equivalence (حاسبة التحييف)
   const [weight, setWeight] = useState<number>(2.20); 
@@ -38,13 +60,181 @@ export default function App() {
   const targetShares = 875; // العيار المستهدف ثابت لعيار 21 يعادل 875 سهم
   const [gramPrice, setGramPrice] = useState<number>(3700); 
 
-  // Calculations for Standard Equivalence (تحييف الذهب)
-  // القانون الرياضي للتعديل (التحييف): الوزن المكافئ = (الوزن الأصلي × الأسهم الأصلية) ÷ الأسهم المستهدفة
-  const standardizedWeight = (weight * currentShares) / targetShares;
-  const actualValue = standardizedWeight * gramPrice;
+  // New States requested by user
+  const [analysisDeduction, setAnalysisDeduction] = useState<number>(0);
+  const [rawShareDeduction, setRawShareDeduction] = useState<number>(0);
 
-  // كمية الذهب الصافي الخالص (عيار 24 يعادل 1000 سهم)
-  const pureGoldWeight = weight * (currentShares / 1000);
+  // Derived calculations for Gold Equivalence
+  const netShareDeduction = Math.floor(rawShareDeduction / 3);
+  const adjustedShares = Math.max(0, currentShares - netShareDeduction);
+  const standardizedWeight = (weight * adjustedShares) / targetShares;
+  const initialValue = standardizedWeight * gramPrice;
+  const actualValue = Math.max(0, initialValue - analysisDeduction);
+  const pureGoldWeight = weight * (adjustedShares / 1000); 
+
+  // Google Sheets Integration states
+  const [user, setUser] = useState<any>(null);
+  const [token, setToken] = useState<string | null>(null);
+  const [spreadsheetId, setSpreadsheetId] = useState<string | null>(() => localStorage.getItem("pg_spreadsheet_id"));
+  const [customerName, setCustomerName] = useState<string>("");
+  const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [saveSuccess, setSaveSuccess] = useState<boolean>(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  // History sync states
+  const [historyRecords, setHistoryRecords] = useState<TransactionRecord[]>([]);
+  const [isLoadingHistory, setIsLoadingHistory] = useState<boolean>(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+
+  // Local fallback history
+  const [localHistory, setLocalHistory] = useState<TransactionRecord[]>(() => {
+    try {
+      const saved = localStorage.getItem("pg_local_history");
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  // Keep local storage in sync
+  useEffect(() => {
+    localStorage.setItem("pg_local_history", JSON.stringify(localHistory));
+  }, [localHistory]);
+
+  // Handle Firebase OAuth initialization
+  useEffect(() => {
+    const unsubscribe = initAuth(
+      (currentUser, accessToken) => {
+        setUser(currentUser);
+        setToken(accessToken);
+        setAccessToken(accessToken);
+        console.log("Firebase Auth established successfully with Google.");
+      },
+      () => {
+        setUser(null);
+        setToken(null);
+        setAccessToken(null);
+      }
+    );
+    return () => unsubscribe();
+  }, []);
+
+  // Sync / fetch spreadsheet records when sheet or token changes
+  const fetchSheetRecords = useCallback(async (activeToken = token, activeSpreadsheetId = spreadsheetId) => {
+    if (!activeToken || !activeSpreadsheetId) return;
+    setIsLoadingHistory(true);
+    setHistoryError(null);
+    try {
+      const records = await fetchTransactionsFromSheet(activeToken, activeSpreadsheetId);
+      setHistoryRecords(records);
+    } catch (err: any) {
+      console.error("Error fetching from sheet:", err);
+      setHistoryError("فشل تحميل العمليات من جدول Google Sheets.");
+    } finally {
+      setIsLoadingHistory(false);
+    }
+  }, [token, spreadsheetId]);
+
+  useEffect(() => {
+    if (activePage === "history" && token && spreadsheetId) {
+      fetchSheetRecords();
+    }
+  }, [activePage, token, spreadsheetId, fetchSheetRecords]);
+
+  // Auth Functions
+  const handleGoogleSignIn = async () => {
+    try {
+      const result = await googleSignIn();
+      if (result) {
+        setUser(result.user);
+        setToken(result.accessToken);
+        setAccessToken(result.accessToken);
+        
+        // Find or create spreadsheet
+        const sheetId = await findOrCreateSpreadsheet(result.accessToken);
+        setSpreadsheetId(sheetId);
+        localStorage.setItem("pg_spreadsheet_id", sheetId);
+        
+        // Refresh records
+        fetchSheetRecords(result.accessToken, sheetId);
+      }
+    } catch (err: any) {
+      console.error("Google login failed:", err);
+      alert("فشل توصيل الحساب بجوجل: " + (err.message || err));
+    }
+  };
+
+  const handleGoogleSignOut = async () => {
+    try {
+      await logout();
+      setUser(null);
+      setToken(null);
+      setAccessToken(null);
+      setSpreadsheetId(null);
+      localStorage.removeItem("pg_spreadsheet_id");
+      setHistoryRecords([]);
+    } catch (err) {
+      console.error("Sign out error:", err);
+    }
+  };
+
+  // Perform transaction saving
+  const handleSaveTransaction = async () => {
+    setSaveError(null);
+    setSaveSuccess(false);
+    setIsSaving(true);
+
+    const clientName = customerName.trim() || "عميل نقدي دائم";
+    const arabDate = new Date().toLocaleString("ar-EG", {
+      calendar: "gregory",
+      dateStyle: "medium",
+      timeStyle: "medium",
+      hour12: true
+    });
+
+    const newRecord: TransactionRecord = {
+      timestamp: arabDate,
+      customerName: clientName,
+      weight,
+      currentShares,
+      rawShareDeduction,
+      adjustedShares,
+      standardizedWeight,
+      gramPrice,
+      initialValue,
+      analysisDeduction,
+      actualValue,
+      pureGoldWeight
+    };
+
+    try {
+      // 1. Save to local fallback first so we never lose data
+      setLocalHistory(prev => [newRecord, ...prev]);
+
+      // 2. Clear inputs name
+      setCustomerName("");
+
+      // 3. Save to Google Sheets if connected
+      if (token && spreadsheetId) {
+        await appendTransactionToSheet(token, spreadsheetId, newRecord);
+        // Reload in the background
+        fetchSheetRecords(token, spreadsheetId);
+      }
+
+      setSaveSuccess(true);
+      setTimeout(() => setSaveSuccess(false), 5000);
+    } catch (err: any) {
+      console.error("Failed to append transaction:", err);
+      setSaveError("حُفظت العملية محلياً بنجاح، لكن فشل إرسالها لـ Google Sheets. تحقق من اتصال الحساب.");
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  // Preset quick picker helper
+  const handlePresetCurrentShares = (preset: number) => {
+    setCurrentShares(preset);
+  };
 
   // State for Gold valuation/pricing based on international rates
   const [ouncePrice, setOuncePrice] = useState<number>(2315);
@@ -111,11 +301,6 @@ export default function App() {
     const interval = setInterval(fetchLiveGoldData, 90000);
     return () => clearInterval(interval);
   }, [fetchLiveGoldData]);
-
-  // Quick helper to fill common shares
-  const handlePresetCurrentShares = (preset: number) => {
-    setCurrentShares(preset);
-  };
 
   const applyPriceToCalculator = () => {
     setGramPrice(Math.round(finalGram21Egp));
@@ -185,6 +370,13 @@ export default function App() {
             >
               تسعير عيار 21
             </button>
+            <button 
+              onClick={() => setActivePage("history")}
+              className={`px-2 py-1 rounded-md text-[10px] sm:text-xs font-bold transition-all whitespace-nowrap flex items-center gap-1 ${activePage === "history" ? "bg-amber-500 text-slate-950" : "text-gray-400"}`}
+            >
+              <span>السجل</span>
+              {user && <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>}
+            </button>
           </div>
         </div>
 
@@ -226,6 +418,26 @@ export default function App() {
             <Coins className="w-4 h-4 text-amber-500" />
             <span>حساب السعر العالمي لعيار 21</span>
             <span className="bg-amber-500/15 text-amber-400 text-[9px] px-1.5 py-0.5 rounded font-mono font-normal animate-pulse">جديد</span>
+          </button>
+
+          <button
+            onClick={() => setActivePage("history")}
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-bold transition-all duration-200 relative ${
+              activePage === "history" 
+                ? "bg-slate-800 text-amber-400 border border-slate-700/80 shadow-md translate-y-[1px]" 
+                : "text-gray-400 hover:text-white"
+            }`}
+          >
+            <History className="w-4 h-4 text-amber-500" />
+            <span>سجل العمليات والتقارير</span>
+            {user ? (
+              <span className="flex h-2 w-2 relative">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+              </span>
+            ) : (
+              <span className="w-1.5 h-1.5 rounded-full bg-slate-600"></span>
+            )}
           </button>
         </div>
 
@@ -403,11 +615,25 @@ export default function App() {
                       </span>
                     </div>
 
-                    <div className="flex justify-between items-center bg-[#0f121d]/40 p-2.5 rounded-lg">
-                      <span className="text-xs text-gray-400">عيار قطعة الذهب الحالية:</span>
-                      <span className="text-sm font-bold font-mono text-amber-400">
-                        {currentShares} <span className="text-[10px] font-sans text-gray-500">سهم</span>
-                      </span>
+                    <div className="flex flex-col bg-[#0f121d]/40 p-2.5 rounded-lg gap-1.5">
+                      <div className="flex justify-between items-center">
+                        <span className="text-xs text-gray-400">عيار قطعة الذهب الحالية:</span>
+                        <span className="text-sm font-bold font-mono text-amber-400">
+                          {currentShares} <span className="text-[10px] font-sans text-gray-500">سهم</span>
+                        </span>
+                      </div>
+                      {rawShareDeduction > 0 && (
+                        <div className="flex justify-between items-center text-[11px] border-t border-slate-850 pt-1.5">
+                          <span className="text-red-400/80">خصم السهم (1 لكل 3 من {rawShareDeduction}):</span>
+                          <span className="font-mono text-red-400 font-bold">-{netShareDeduction} سهم</span>
+                        </div>
+                      )}
+                      {rawShareDeduction > 0 && (
+                        <div className="flex justify-between items-center text-xs">
+                          <span className="text-emerald-400 font-bold">العيار الصافي الحسابي:</span>
+                          <span className="font-mono text-emerald-400 font-bold">{adjustedShares} سهم</span>
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex justify-between items-center bg-[#0f121d]/40 p-2.5 rounded-lg">
@@ -434,6 +660,20 @@ export default function App() {
                         {standardizedWeight.toFixed(3)} <span className="text-xs font-normal font-sans text-gray-300">جرام عيار {targetShares === 875 ? "21" : targetShares}</span>
                       </span>
                     </div>
+
+                    {/* Cash components and final settle */}
+                    {analysisDeduction > 0 ? (
+                      <div className="bg-[#0f121d]/80 border border-slate-800 p-2.5 rounded-lg text-xs flex flex-col gap-1 text-right">
+                        <div className="flex justify-between text-gray-400">
+                          <span>سعر الذهب الإجمالي:</span>
+                          <span className="font-mono font-bold text-white">{initialValue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ج.م</span>
+                        </div>
+                        <div className="flex justify-between text-red-400">
+                          <span>خصم مبلغ التحليل:</span>
+                          <span className="font-mono font-bold">-{analysisDeduction.toLocaleString()} ج.م</span>
+                        </div>
+                      </div>
+                    ) : null}
 
                     {/* Cash balance output */}
                     <div className="bg-emerald-500/10 border border-emerald-500/20 p-3 rounded-lg flex flex-col gap-1 text-center">
@@ -613,6 +853,168 @@ export default function App() {
                       />
                       <span className="absolute right-4 top-3.5 text-xs text-gray-500 font-bold">ج.م</span>
                     </div>
+                  </div>
+
+                  {/* 5. Analysis Fee Deduction (خصم مبلغ التحليل) */}
+                  <div className="bg-[#0f121d] p-4 rounded-xl border border-red-500/10 flex flex-col gap-2">
+                    <label className="text-xs font-bold text-red-400 flex justify-between items-center">
+                      <span className="flex items-center gap-1.5 font-bold">
+                        <Coins className="w-4 h-4 text-red-400" />
+                        <span>خصم مبلغ التحليل (يُخصم من القيمة الإجمالية في التسعير النهائي):</span>
+                      </span>
+                      <span className="text-gray-500 text-xs">(ج.م)</span>
+                    </label>
+                    
+                    <div className="relative">
+                      <input
+                        type="number"
+                        min="0"
+                        value={analysisDeduction || ""}
+                        onChange={(e) => setAnalysisDeduction(Math.max(0, parseFloat(e.target.value) || 0))}
+                        className="w-full bg-[#131722] text-white font-mono text-base font-bold py-3 px-4 rounded-xl border border-red-500/20 focus:outline-none focus:border-red-500 focus:ring-1 focus:ring-red-500 text-right pr-12"
+                        placeholder="أدخل قيمة خصم التحليل..."
+                      />
+                      <span className="absolute right-4 top-3.5 text-xs text-red-400 font-bold">ج.م</span>
+                    </div>
+                  </div>
+
+                  {/* 6. Original Share Gauge Deduction (خصم من عيار السهم الأصلي - لكل 3 يخصم 1) */}
+                  <div className="bg-[#0f121d] p-4 rounded-xl border border-amber-500/10 flex flex-col gap-2">
+                    <label className="text-xs font-bold text-amber-400 flex justify-between items-center">
+                      <span className="flex items-center gap-1.5 font-bold">
+                        <Gauge className="w-4 h-4 text-amber-500" />
+                        <span>خصم من عيار السهم الأصلي (لكل 3 اخصم 1 سهم تلقائياً):</span>
+                      </span>
+                      <span className="text-gray-500 text-xs">(بالسهم)</span>
+                    </label>
+                    
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="relative">
+                        <input
+                          type="number"
+                          min="0"
+                          value={rawShareDeduction || ""}
+                          onChange={(e) => setRawShareDeduction(Math.max(0, parseInt(e.target.value) || 0))}
+                          className="w-full bg-[#131722] text-white font-mono text-base font-bold py-3 px-4 rounded-xl border border-[#2a2e39] focus:outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500 text-right"
+                          placeholder="مثال: خصم 3 أسهم..."
+                        />
+                      </div>
+                      
+                      <div className="bg-[#131722] py-3 px-4 rounded-xl border border-slate-800 flex justify-between items-center">
+                        <span className="text-xs text-slate-400 font-bold">الخصم الفعلي المستنزل (سهم):</span>
+                        <span className="text-sm font-black font-mono text-red-400">-{netShareDeduction} سهم</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 7. Customer Name Field (اسم العميل) */}
+                  <div className="bg-[#0f121d] p-4 rounded-xl border border-amber-500/10 flex flex-col gap-2">
+                    <label className="text-xs font-bold text-gray-300 flex justify-between items-center">
+                      <span className="flex items-center gap-1.5 font-bold">
+                        <User className="w-4 h-4 text-amber-500" />
+                        <span>اسم العميل / رقم الفاتورة أو المعاملة:</span>
+                      </span>
+                      <span className="text-gray-500 text-xs">(مطلوب للحجز والتوثيق)</span>
+                    </label>
+                    
+                    <input
+                      type="text"
+                      value={customerName}
+                      onChange={(e) => setCustomerName(e.target.value)}
+                      className="w-full bg-[#131722] text-white font-sans text-sm py-3 px-4 rounded-xl border border-slate-700/80 focus:outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500 text-right font-medium"
+                      placeholder="أدخل اسم العميل (مثال: شركة ومجوهرات الأمل)..."
+                    />
+                  </div>
+
+                  {/* 8. Google Sheets Synchronization & Logging Status Card */}
+                  <div className="bg-[#0f121d] p-4 rounded-xl border border-[#2a2e39] flex flex-col gap-3">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-gray-300">مزامنة البيانات مع Google Sheets:</span>
+                      {user ? (
+                        <span className="text-emerald-400 font-bold flex items-center gap-1">
+                          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                          <span>متصل بـ Google</span>
+                        </span>
+                      ) : (
+                        <span className="text-amber-500 font-bold flex items-center gap-1">
+                          <span className="w-2 h-2 rounded-full bg-amber-500"></span>
+                          <span>غير متصل (الحفظ محلي فقط)</span>
+                        </span>
+                      )}
+                    </div>
+
+                    {user ? (
+                      <div className="text-[11px] text-gray-400 flex flex-col gap-2 bg-slate-900/60 p-2.5 rounded-lg border border-slate-800">
+                        <div className="flex justify-between items-center text-right dir-rtl">
+                          <span>الحساب المتصل: <span className="text-white font-black">{user.email}</span></span>
+                          <button 
+                            type="button"
+                            onClick={handleGoogleSignOut} 
+                            className="text-red-400 hover:text-red-300 font-bold flex items-center gap-0.5"
+                          >
+                            <LogOut className="w-3.5 h-3.5" />
+                            <span>قطع الاتصال</span>
+                          </button>
+                        </div>
+                        {spreadsheetId && (
+                          <div className="flex justify-between items-center border-t border-slate-800/80 pt-1.5 text-right dir-rtl">
+                            <span>ملف السفر الإكسل المعتمد:</span>
+                            <a 
+                              href={`https://docs.google.com/spreadsheets/d/${spreadsheetId}`} 
+                              target="_blank" 
+                              rel="noreferrer" 
+                              className="text-amber-400 hover:underline font-bold flex items-center gap-1"
+                            >
+                              <span>فتح الجدول في Google Sheets</span>
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleGoogleSignIn}
+                        className="w-full bg-[#1f2937]/90 hover:bg-[#253043] text-white font-bold text-xs py-3 px-4 rounded-xl flex items-center justify-center gap-2 transition-all border border-slate-700 shadow-md"
+                      >
+                        <svg className="w-4 h-4 fill-white animate-pulse" viewBox="0 0 24 24">
+                          <path d="M12.24 10.285V13.4h6.887C18.2 15.614 15.645 18 12.24 18c-3.86 0-7-3.14-7-7s3.14-7 7-7c1.7 0 3.25.61 4.46 1.643l2.434-2.435C17.385 1.54 14.945 1 12.24 1 6.58 1 2 5.58 2 11.24s4.58 10.24 10.24 10.24c5.91 0 9.83-4.15 9.83-10 0-.67-.06-1.32-.16-1.954h-9.67z" />
+                        </svg>
+                        <span>ربط حساب جوجل ومزامنة الأكسل فورياً</span>
+                      </button>
+                    )}
+
+                    {/* Trigger Save/Sync button */}
+                    <button
+                      type="button"
+                      onClick={handleSaveTransaction}
+                      disabled={isSaving}
+                      className="w-full bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-600 hover:to-yellow-600 text-slate-950 font-black text-xs py-3 px-4 rounded-xl transition-all shadow-lg shadow-amber-500/20 flex items-center justify-center gap-2 mt-1 disabled:opacity-50"
+                    >
+                      {isSaving ? (
+                        <>
+                          <RefreshCw className="w-4 h-4 animate-spin text-slate-950" />
+                          <span>جاري تدوين وحفظ العملية...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Check className="w-4 h-4 text-slate-950" />
+                          <span>حفظ العملية وأرشفة بون المقاصة {user ? "وجوجل شيت" : ""}</span>
+                        </>
+                      )}
+                    </button>
+
+                    {/* Custom Feedback Alerts */}
+                    {saveSuccess && (
+                      <div className="bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 p-2.5 rounded-lg text-[11px] font-bold text-center animate-pulse">
+                        🟢 تم تدوين وحفظ بون التسوية والعملية بالكامل بنجاح!
+                      </div>
+                    )}
+                    {saveError && (
+                      <div className="bg-red-500/10 border border-red-500/20 text-red-400 p-2.5 rounded-lg text-[11px] font-bold text-center border-dashed">
+                        ⚠️ {saveError}
+                      </div>
+                    )}
                   </div>
 
                 </div>
@@ -857,6 +1259,214 @@ export default function App() {
 
               </div>
               
+            </div>
+
+          </div>
+        )}
+
+        {/* ==================== PAGE 4: Complete Transaction Records & Reports (سجل العمليات) ==================== */}
+        {activePage === "history" && (
+          <div id="page-transaction-history" className="flex flex-col gap-4 animated fadeIn">
+            
+            {/* Page Header */}
+            <div className="bg-gradient-to-r from-amber-500/10 to-transparent border-r-4 border-amber-500 p-4 rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-md">
+              <div>
+                <h1 className="text-white font-bold text-base md:text-lg flex items-center gap-2">
+                  <History className="w-5 h-5 text-amber-500" />
+                  <span>أرشيف وسجل العمليات الموحد - مؤسسة بيراميدز جولد</span>
+                </h1>
+                <p className="text-xs text-gray-400 mt-0.5">
+                  جميع عمليات مقاصة وتحييف الذهب الحسابية محفوظة ومزامنة بطريقة احترافية مع شيت اكسل والسجل الداخلي.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {user ? (
+                  <button
+                    onClick={() => fetchSheetRecords()}
+                    disabled={isLoadingHistory}
+                    className="bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-slate-950 px-3 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 shadow-lg"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${isLoadingHistory ? "animate-spin" : ""}`} />
+                    <span>تحديث ومزامنة Google Sheets</span>
+                  </button>
+                ) : (
+                  <button
+                    onClick={handleGoogleSignIn}
+                    className="bg-slate-800 hover:bg-slate-700 text-white px-3 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5"
+                  >
+                    <span>ربط Google Sheets لتفعيل المزامنة</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Config Sync Status Card */}
+            {user && spreadsheetId && (
+              <div className="bg-[#161a25]/60 border border-emerald-500/20 px-4 py-3 rounded-xl text-xs flex justify-between items-center shadow-inner">
+                <div className="flex items-center gap-2 flex-wrap text-right dir-rtl">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                  <span className="text-gray-300">الملف السحابي نشط ويعمل حالياً: </span>
+                  <span className="text-emerald-400 font-mono font-bold mr-1">سجل تسويات ومعاملات الذهب - Pyramids Gold</span>
+                </div>
+                <a 
+                  href={`https://docs.google.com/spreadsheets/d/${spreadsheetId}`} 
+                  target="_blank" 
+                  rel="noreferrer" 
+                  className="text-amber-400 hover:underline font-bold flex items-center gap-1"
+                >
+                  <span>افتح جدول Google Sheets الأصلي</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              </div>
+            )}
+
+            {/* Quick Metrics Statistics Overview */}
+            {(() => {
+              const activeRecords = user && historyRecords.length > 0 ? historyRecords : localHistory;
+              const totalOps = activeRecords.length;
+              const totalWeight = activeRecords.reduce((sum, r) => sum + r.weight, 0);
+              const totalSettled = activeRecords.reduce((sum, r) => sum + r.actualValue, 0);
+              const totalPure = activeRecords.reduce((sum, r) => sum + r.pureGoldWeight, 0);
+
+              return (
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                  <div className="bg-[#161a25] p-4 rounded-xl border border-slate-800 flex flex-col gap-1 text-right">
+                    <span className="text-[10px] text-gray-500 font-bold">عدد التسويات الحسابية:</span>
+                    <span className="text-xl font-black font-mono text-amber-400">{totalOps} <span className="text-xs font-sans text-gray-400 font-medium">معاملة</span></span>
+                  </div>
+                  <div className="bg-[#161a25] p-4 rounded-xl border border-slate-800 flex flex-col gap-1 text-right">
+                    <span className="text-[10px] text-gray-500 font-bold">إجمالي أوزان الذهب المسلّم:</span>
+                    <span className="text-xl font-black font-mono text-white">{totalWeight.toFixed(3)} <span className="text-xs font-sans text-gray-400 font-medium">جرام</span></span>
+                  </div>
+                  <div className="bg-[#161a25] p-4 rounded-xl border border-slate-800 flex flex-col gap-1 text-right">
+                    <span className="text-[10px] text-gray-500 font-bold">إجمالي نقدية المقاصة والتسوية:</span>
+                    <span className="text-xl font-black font-mono text-emerald-400">{totalSettled.toLocaleString(undefined, { maximumFractionDigits: 0 })} <span className="text-xs font-sans text-gray-400 font-medium">ج.م</span></span>
+                  </div>
+                  <div className="bg-[#161a25] p-4 rounded-xl border border-slate-800 flex flex-col gap-1 text-right">
+                    <span className="text-[10px] text-gray-500 font-bold">إجمالي كمية الذهب الصافي الخالص:</span>
+                    <span className="text-xl font-black font-mono text-amber-500">{totalPure.toFixed(3)} <span className="text-xs font-sans text-gray-400 font-medium">جرام عيار 24</span></span>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Table or Empty State Box */}
+            <div className="bg-[#161a25] rounded-2xl border border-slate-800/80 p-4 md:p-6 shadow-xl flex flex-col gap-4">
+              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                <h3 className="text-xs font-bold text-gray-200 flex items-center gap-2">
+                  <Database className="w-4 h-4 text-amber-500" />
+                  <span>قائمة بونات التصفية والعمليات ({user ? "عرض من Google Sheets" : "سجل محلي مؤقت"})</span>
+                </h3>
+                {localHistory.length > 0 && !user && (
+                  <button
+                    onClick={() => {
+                      if (confirm("هل تريد بالتأكيد تصفير وحذف جميع السجلات المحلية الفورية؟")) {
+                        setLocalHistory([]);
+                      }
+                    }}
+                    className="text-[10px] text-red-400 hover:text-red-300 hover:bg-red-500/10 px-2 py-1 rounded border border-red-500/20 font-bold"
+                  >
+                    تصفير السجل المحلي
+                  </button>
+                )}
+              </div>
+
+              {isLoadingHistory ? (
+                <div className="py-12 flex flex-col items-center justify-center gap-3">
+                  <RefreshCw className="w-8 h-8 text-amber-500 animate-spin" />
+                  <span className="text-xs text-gray-400 font-bold">جاري تحميل المعاملات المحدثة من Google Sheets...</span>
+                </div>
+              ) : historyError && user ? (
+                <div className="py-8 text-center flex flex-col items-center gap-2">
+                  <span className="text-red-400 font-bold text-xs">⚠️ {historyError}</span>
+                  <button 
+                    onClick={() => fetchSheetRecords()} 
+                    className="text-[11px] text-amber-400 hover:underline font-bold"
+                  >
+                    انقر هنا لإعادة المحاولة ومزامنة الاتصال
+                  </button>
+                </div>
+              ) : (user && historyRecords.length === 0) || (!user && localHistory.length === 0) ? (
+                <div className="py-16 text-center text-gray-500 flex flex-col items-center gap-4 max-w-md mx-auto">
+                  <div className="w-12 h-12 rounded-full bg-slate-900 border border-dashed border-slate-700 flex items-center justify-center">
+                    <Calculator className="w-6 h-6 text-slate-500" />
+                  </div>
+                  <div>
+                    <h4 className="text-sm font-bold text-gray-300">لا توجد عمليات مقيدة حالياً</h4>
+                    <p className="text-xs text-gray-400 mt-1 leading-relaxed text-right">
+                      هذا السجل يوثّق كل الحسابات التي تنفذها وتضغط فيها على "حفظ العملية". قم بإجراء جولة حسابية في حاسبة التحييف واحفظها!
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => setActivePage("calculator")}
+                    className="bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/25 text-xs font-bold px-4 py-2 rounded-lg transition-all"
+                  >
+                    الذهاب لحاسبة التحييف الآن
+                  </button>
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-right dir-rtl border-collapse min-w-[900px] text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-800 text-gray-400 font-bold bg-[#0f121d]/40 rounded-lg">
+                        <th className="p-3">التاريخ والوقت</th>
+                        <th className="p-3">اسم العميل</th>
+                        <th className="p-3">الوزن المسلّم (جرام)</th>
+                        <th className="p-3">عيار القطعة (سهم)</th>
+                        <th className="p-3 font-medium">العيار الصافي بعد الخصم</th>
+                        <th className="p-3 text-amber-400">الوزن المكافئ (21ك)</th>
+                        <th className="p-3">سعر جرام 21ك</th>
+                        <th className="p-3 text-red-400">خصم المعمل والتحليل</th>
+                        <th className="p-3 text-emerald-400">نقدية التسوية والمقاصة</th>
+                        <th className="p-3 text-left">التوثيق والمصدر</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/60 font-mono text-gray-300">
+                      {(user && historyRecords.length > 0 ? historyRecords : localHistory).map((record, index) => (
+                        <tr key={index} className="hover:bg-slate-900/40 transition-all">
+                          <td className="p-3 whitespace-nowrap text-gray-400 font-sans">{record.timestamp}</td>
+                          <td className="p-3 whitespace-nowrap font-sans font-bold text-white">{record.customerName}</td>
+                          <td className="p-3 font-bold text-gray-100">{record.weight.toFixed(3)} جرام</td>
+                          <td className="p-3 text-amber-400 font-bold">{record.currentShares} سهم</td>
+                          <td className="p-3 text-gray-400 font-sans">
+                            {record.adjustedShares} سهم
+                            {record.rawShareDeduction > 0 && <span className="text-[10px] text-red-400 mr-1">(خصم {Math.floor(record.rawShareDeduction/3)})</span>}
+                          </td>
+                          <td className="p-3 font-bold text-amber-400">{record.standardizedWeight.toFixed(3)} جرام</td>
+                          <td className="p-3">{record.gramPrice.toLocaleString()} ج.م</td>
+                          <td className="p-3 text-red-400 font-sans font-bold">-{record.analysisDeduction.toLocaleString()} ج.م</td>
+                          <td className="p-3 text-emerald-400 font-bold text-sm">
+                            {record.actualValue.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ج.م
+                          </td>
+                          <td className="p-3 text-left">
+                            {user && historyRecords.length > 0 ? (
+                              <span className="bg-emerald-500/10 text-emerald-400 font-bold font-sans text-[10px] px-2 py-0.5 rounded border border-emerald-500/20">
+                                سحابي Google Sheet 🟢
+                              </span>
+                            ) : (
+                              <span className="bg-slate-800 text-slate-400 font-bold font-sans text-[10px] px-2 py-0.5 rounded border border-slate-700">
+                                محلي مؤقت 📂
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  
+                  {!user && localHistory.length > 0 && (
+                    <div className="mt-4 p-3.5 bg-amber-500/5 rounded-xl border border-amber-500/10 text-right dir-rtl leading-relaxed flex flex-col sm:flex-row gap-3 items-center justify-between text-xs text-gray-300">
+                      <span>💡 <strong>ملاحظة هامة:</strong> هذه البيانات محفوظة في متصفحك محلياً فقط. للحفظ الآمن والدائم في ملف جوجل إكسل والوصول إليها من كل الأجهزة، قم بربط حساب جوجل من أعلى أو من صفحة الحاسبة.</span>
+                      <button
+                        onClick={handleGoogleSignIn}
+                        className="bg-[#24292e] text-amber-400 hover:text-amber-300 border border-amber-500/20 font-bold px-3 py-1.5 rounded-lg whitespace-nowrap"
+                      >
+                        ربط حساب جوجل الآن
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
           </div>
