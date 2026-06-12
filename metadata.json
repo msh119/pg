@@ -1,0 +1,6 @@
+{
+  "name": "PG - Pyramids Gold",
+  "description": "لوحة تحليلات وأسعار الذهب المباشرة مع حاسبة تحييف ومقاصة متطورة من بيراميدز جولد (Pyramids Gold).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
