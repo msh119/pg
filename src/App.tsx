@@ -280,14 +280,14 @@ export default function App() {
             <div className="flex flex-wrap items-center justify-between gap-2.5 bg-[#161a25]/60 border border-slate-800/80 px-4 py-2.5 rounded-xl text-xs -mt-1 shadow-inner">
               <div className="flex items-center gap-2">
                 <span className={`w-2 h-2 rounded-full ${isFetchingPrice ? "bg-amber-500 animate-ping" : "bg-emerald-500"}`}></span>
-                <span className="text-gray-300 font-bold">تغذية أسعار الإغلاق والافتتاح:</span>
+                <span className="text-gray-300 font-bold">مزامنة الأسعار اللحظية:</span>
                 {isFetchingPrice ? (
-                  <span className="text-amber-400 font-medium">جاري تحديث البيانات الحقيقية من TradingView Feed (TVC:GOLD)...</span>
+                  <span className="text-amber-400 font-medium">جاري تحديث السعر الحالي من البورصة العالمية...</span>
                 ) : fetchError ? (
                   <span className="text-red-400 font-medium">{fetchError}</span>
                 ) : (
                   <span className="text-emerald-400 font-medium">
-                    مباشر ومطابق لعقود الذهب الفورية {lastFetchedTime && `(آخر مزامنة: ${lastFetchedTime})`}
+                    مباشر ومطابق لعقود الذهب الفورية {lastFetchedTime && `(آخر تحديث تلقائي: ${lastFetchedTime})`}
                   </span>
                 )}
               </div>
@@ -296,19 +296,19 @@ export default function App() {
                 disabled={isFetchingPrice}
                 className="text-[11px] text-amber-400 hover:text-amber-300 hover:bg-amber-500/10 px-2.5 py-1 rounded-md border border-amber-500/20 disabled:opacity-50 transition-all font-bold"
               >
-                {isFetchingPrice ? "جاري المزامنة..." : "تحديث الأسعار الآن"}
+                {isFetchingPrice ? "جاري الموازنة..." : "تحديث فوري الآن"}
               </button>
             </div>
 
-            {/* Live Gold Price Metrics (Direct from TradingView & Local equivalents) */}
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            {/* Live Gold Price Metrics (Direct from TradingView) */}
+            <div className="grid grid-cols-1 gap-4">
               
               {/* Card 1: Official Live TradingView Gold Rates (الأسعار المباشرة دقيقة 100% من البورصة) */}
               <div className="bg-[#161a25] rounded-2xl border border-amber-500/30 p-5 shadow-lg flex flex-col justify-between min-h-[190px]">
                 <div className="flex items-center justify-between border-b border-slate-800 pb-2.5 mb-2">
                   <div className="flex items-center gap-2">
                     <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                    <h3 className="text-xs font-bold text-gray-200">مؤشرات الذهب الرسمية (من TradingView مباشرة)</h3>
+                    <h3 className="text-xs font-bold text-gray-200">مؤشرات الذهب الرسمية والأسعار الحرة (مباشر من TradingView)</h3>
                   </div>
                   <span className="text-[10px] text-amber-400 font-mono bg-amber-500/10 px-2 py-0.5 rounded font-bold">مباشر ومطابق</span>
                 </div>
@@ -316,131 +316,8 @@ export default function App() {
                   <TradingViewSymbolInfo symbol="TVC:GOLD" theme="dark" />
                 </div>
                 <span className="text-[10px] text-gray-400 text-center mt-1 leading-normal">
-                  * تظهر على اليمين أسعار الافتتاح والإغلاق الأعلى والمنخفض واللحظي رسمياً.
+                  * تظهر على اليمين أسعار الافتتاح والإغلاق السابق للتحليل الفني وأسعار التغير اللحظي.
                 </span>
-              </div>
-
-              {/* Card 2: Yesterday's Close */}
-              <div className="bg-gradient-to-br from-[#161a25] to-[#0f121d] rounded-2xl border border-slate-800/80 p-5 shadow-lg relative overflow-hidden flex flex-col justify-between min-h-[190px]">
-                <div className="absolute top-0 right-0 w-1.5 h-full bg-slate-600"></div>
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <div className="w-8 h-8 rounded-lg bg-slate-800 flex items-center justify-center border border-slate-700">
-                      <TrendingDown className="w-4 h-4 text-slate-400" />
-                    </div>
-                    <div className="text-right">
-                      <h3 className="text-xs font-bold text-gray-300">سعر إغلاق الذهب أمس (جلسة أمس)</h3>
-                      <span className="text-[10px] text-gray-500">من واقع إقفال البورصة السابق للتحويل المحلي</span>
-                    </div>
-                  </div>
-                  {!isEditingMetrics ? (
-                    <button 
-                      onClick={() => setIsEditingMetrics(true)} 
-                      className="text-gray-400 hover:text-amber-400 p-1.5 rounded-lg bg-slate-900 border border-slate-800 transition-all text-[11px] font-bold flex items-center gap-1"
-                      title="تعديل السعر"
-                    >
-                      <Edit className="w-3.5 h-3.5" />
-                      <span>تعديل</span>
-                    </button>
-                  ) : null}
-                </div>
-
-                <div className="mt-4 flex flex-col gap-1.5">
-                  {isEditingMetrics ? (
-                    <div className="flex items-center gap-2 bg-[#0d1017] p-2 rounded-xl border border-slate-700/60 w-full">
-                      <span className="text-xs text-gray-500 font-bold ml-1 text-right">أونصة أمس:</span>
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={yesterdayCloseOunce || ""}
-                        onChange={(e) => setYesterdayCloseOunce(Math.max(0, parseFloat(e.target.value) || 0))}
-                        className="w-full bg-transparent text-white font-mono text-base font-bold outline-none text-right"
-                        placeholder="سعر الأونصة أمس..."
-                      />
-                      <span className="text-xs text-gray-400 font-bold font-mono">USD</span>
-                    </div>
-                  ) : (
-                    <div className="flex items-baseline justify-between">
-                      <span className="text-2xl font-black font-mono text-slate-300">
-                        ${yesterdayCloseOunce.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                      </span>
-                      <span className="text-[10px] text-gray-500 font-bold font-mono">لكل أونصة</span>
-                    </div>
-                  )}
-
-                  <div className="flex justify-between items-center text-xs mt-1 border-t border-slate-850 pt-2 text-right dir-rtl">
-                    <span className="text-gray-400">المعادل المحلي التقريبي لعيار 21:</span>
-                    <span className="text-sm font-black font-mono text-slate-400">
-                      {Math.round(yesterdayCloseGram21).toLocaleString()} <span className="text-[10px] font-sans text-gray-500">ج.م / جرام</span>
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Card 3: Today's Open */}
-              <div className="bg-gradient-to-br from-[#161a25] to-[#0f121d] rounded-2xl border border-amber-500/20 p-5 shadow-lg relative overflow-hidden flex flex-col justify-between min-h-[190px]">
-                <div className="absolute top-0 right-0 w-1.5 h-full bg-amber-500"></div>
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <div className="w-8 h-8 rounded-lg bg-amber-500/10 flex items-center justify-center border border-amber-500/20">
-                      <Sun className="w-4 h-4 text-amber-500" />
-                    </div>
-                    <div className="text-right">
-                      <h3 className="text-xs font-bold text-gray-300">سعر افتتاح الذهب اليوم (بدء الجلسة)</h3>
-                      <span className="text-[10px] text-gray-400">لتوليف المعادل المحلي عند بدء التداولات</span>
-                    </div>
-                  </div>
-                  {isEditingMetrics ? (
-                    <button 
-                      onClick={() => setIsEditingMetrics(false)} 
-                      className="text-emerald-400 hover:text-emerald-300 p-1.5 rounded-lg bg-slate-900 border border-slate-800 transition-all flex items-center gap-1.5 text-[11px] font-bold shadow-md"
-                      title="حفظ التعديلات"
-                    >
-                      <Check className="w-3.5 h-3.5" />
-                      <span>حفظ التعديلات</span>
-                    </button>
-                  ) : (
-                    <button 
-                      onClick={() => setIsEditingMetrics(true)} 
-                      className="text-gray-400 hover:text-amber-400 p-1.5 rounded-lg bg-slate-900 border border-slate-800 transition-all text-[11px] font-bold flex items-center gap-1"
-                      title="تعديل السعر"
-                    >
-                      <Edit className="w-3.5 h-3.5" />
-                      <span>تعديل</span>
-                    </button>
-                  )}
-                </div>
-
-                <div className="mt-4 flex flex-col gap-1.5">
-                  {isEditingMetrics ? (
-                    <div className="flex items-center gap-2 bg-[#0d1017] p-2 rounded-xl border border-slate-700/60 w-full">
-                      <span className="text-xs text-gray-500 font-bold ml-1 text-right">أونصة اليوم:</span>
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={todayOpenOunce || ""}
-                        onChange={(e) => setTodayOpenOunce(Math.max(0, parseFloat(e.target.value) || 0))}
-                        className="w-full bg-transparent text-white font-mono text-base font-bold outline-none text-right"
-                        placeholder="سعر الافتتاح لليوم..."
-                      />
-                      <span className="text-xs text-gray-400 font-bold font-mono">USD</span>
-                    </div>
-                  ) : (
-                    <div className="flex items-baseline justify-between">
-                      <span className="text-2xl font-black font-mono text-amber-400 animate-pulse">
-                        ${todayOpenOunce.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                      </span>
-                      <span className="text-[10px] text-gray-400 font-bold font-mono">لكل أونصة</span>
-                    </div>
-                  )}
-
-                  <div className="flex justify-between items-center text-xs mt-1 border-t border-slate-800/80 pt-2 text-right dir-rtl">
-                    <span className="text-gray-400">المعادل المحلي التقريبي لعيار 21:</span>
-                    <span className="text-sm font-black font-mono text-amber-400">
-                      {Math.round(todayOpenGram21).toLocaleString()} <span className="text-[10px] font-sans text-gray-500">ج.م / جرام</span>
-                    </span>
-                  </div>
-                </div>
               </div>
 
             </div>
